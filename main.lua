@@ -1,5 +1,5 @@
--- Ninja Civilization Cheat Menu v10
--- ESP + Auto Farm (ProximityPrompt Harvest) + Aimbot (только противники + дистанция)
+-- Ninja Civilization Cheat Menu v11
+-- ESP + Auto Farm (ProximityPrompt через Attachment/Model) + Aimbot
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,6 +23,8 @@ local State = {
 local ESP_Objects = {}
 local AimbotConnection = nil
 local FarmThread = nil
+local FarmScanThread = nil
+local FarmCandidates = {}
 
 local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("NinjaCheatMenu")
@@ -273,18 +275,6 @@ local function DisableESP()
 end
 
 -- ==================== AUTO FARM ====================
-local function GetPartFromInstance(inst)
-    if not inst then return nil end
-    if inst:IsA("BasePart") then return inst end
-    local ok, part = pcall(function()
-        return inst:FindFirstChildWhichIsA("BasePart", true)
-    end)
-    if ok and part then return part end
-    local parent = inst.Parent
-    if parent and parent:IsA("BasePart") then return parent end
-    return nil
-end
-
 local function isPlantPrompt(prompt)
     local objText = tostring(prompt.ObjectText or ""):lower()
     local actText = tostring(prompt.ActionText or ""):lower()
@@ -302,65 +292,57 @@ local function isPlantPrompt(prompt)
     return false
 end
 
-local function FindFarmTarget(maxDist)
-    local char = LocalPlayer.Character
-    if not char then return nil end
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if not root then return nil end
+local function GetPromptPosition(prompt)
+    local cur = prompt.Parent
+    for i = 1, 7 do
+        if not cur then break end
+        if cur:IsA("Attachment") then
+            return cur.WorldPosition
+        elseif cur:IsA("BasePart") then
+            return cur.Position
+        elseif cur:IsA("Model") then
+            local ok, p = pcall(function() return cur:GetPivot().Position end)
+            if ok and p then return p end
+        end
+        cur = cur.Parent
+    end
+    return nil
+end
 
-    local bestReady = nil
-    local bestReadyDist = maxDist or math.huge
-    local bestWaiting = nil
-    local bestWaitingDist = maxDist or math.huge
-
-    local ok, desc = pcall(function() return Workspace:GetDescendants() end)
-    if not ok then return nil end
+local function ScanFarmPrompts()
+    local list = {}
+    local root = Workspace:FindFirstChild("SHC_World") or Workspace
+    local ok, desc = pcall(function() return root:GetDescendants() end)
+    if not ok then return list end
 
     for _, obj in ipairs(desc) do
-        if obj:IsA("ProximityPrompt") then
-            if isPlantPrompt(obj) then
-                local part = GetPartFromInstance(obj.Parent)
-                if part then
-                    local dist = (root.Position - part.Position).Magnitude
-                    if dist <= (maxDist or math.huge) then
-                        local isReady = obj.Enabled and obj.Parent and obj.Parent.Parent ~= nil
-                        if isReady then
-                            if dist < bestReadyDist then
-                                bestReadyDist = dist
-                                bestReady = { part = part, prompt = obj, pos = part.Position, dist = dist }
-                            end
-                        else
-                            if dist < bestWaitingDist then
-                                bestWaitingDist = dist
-                                bestWaiting = { part = part, prompt = obj, pos = part.Position, dist = dist }
-                            end
-                        end
-                    end
-                end
+        if obj:IsA("ProximityPrompt") and isPlantPrompt(obj) then
+            local pos = GetPromptPosition(obj)
+            if pos then
+                list[#list + 1] = { prompt = obj, pos = pos }
             end
         end
     end
-
-    if bestReady then return bestReady end
-    return bestWaiting
+    return list
 end
 
 local function FirePrompt(prompt)
-    if not prompt or not prompt.Parent then return end
+    if not prompt or not prompt.Parent or not prompt.Enabled then return end
+
     if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, prompt)
+        local ok = pcall(function() fireproximityprompt(prompt) end)
         if ok then return end
     end
 
     pcall(function()
-        if prompt.Enabled then
-            local origHold = prompt.HoldDuration
-            prompt.HoldDuration = 0
-            prompt:InputHoldBegin()
-            task.wait(0.05)
-            prompt:InputHoldEnd()
-            prompt.HoldDuration = origHold
-        end
+        local orig = prompt.HoldDuration
+        prompt.HoldDuration = 0
+        prompt:InputHoldBegin()
+        task.wait(0.1)
+        prompt:InputHoldEnd()
+        task.delay(0.25, function()
+            pcall(function() prompt.HoldDuration = orig end)
+        end)
     end)
 end
 
@@ -374,28 +356,76 @@ local function StopMovement()
     end
 end
 
+local function PickTarget()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+
+    local bestReady = nil
+    local bestReadyDist = State.FarmDistance
+    local bestWaiting = nil
+    local bestWaitingDist = State.FarmDistance
+
+    for _, item in ipairs(FarmCandidates) do
+        local prompt = item.prompt
+        if prompt and prompt.Parent then
+            local dist = (root.Position - item.pos).Magnitude
+            if dist <= State.FarmDistance then
+                if prompt.Enabled then
+                    if dist < bestReadyDist then
+                        bestReadyDist = dist
+                        bestReady = item
+                    end
+                else
+                    if dist < bestWaitingDist then
+                        bestWaitingDist = dist
+                        bestWaiting = item
+                    end
+                end
+            end
+        end
+    end
+    return bestReady or bestWaiting
+end
+
 local function StartAutoFarm()
     if State.AutoFarm then return end
     State.AutoFarm = true
+    FarmCandidates = {}
 
-    if FarmThread then task.cancel(FarmThread) end
+    FarmScanThread = task.spawn(function()
+        while State.AutoFarm do
+            local ok, list = pcall(ScanFarmPrompts)
+            if ok and type(list) == "table" then
+                FarmCandidates = list
+            end
+            task.wait(1)
+        end
+    end)
+
     FarmThread = task.spawn(function()
+        local lastFire = 0
+        local lastMoveTo = 0
         while State.AutoFarm do
             local char = LocalPlayer.Character
             if char then
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 local root = char:FindFirstChild("HumanoidRootPart")
                 if hum and root and hum.Health > 0 then
-                    local target = FindFarmTarget(State.FarmDistance)
+                    local target = PickTarget()
                     if target then
                         local dist = (root.Position - target.pos).Magnitude
-                        if dist > 5.5 then
-                            hum:MoveTo(target.pos)
+                        if dist > 5 then
+                            if tick() - lastMoveTo > 0.35 then
+                                lastMoveTo = tick()
+                                hum:MoveTo(target.pos)
+                            end
                         else
                             hum:MoveTo(root.Position)
-                            if target.prompt and target.prompt.Enabled then
+                            if target.prompt and target.prompt.Enabled and tick() - lastFire > 0.7 then
+                                lastFire = tick()
                                 FirePrompt(target.prompt)
-                                task.wait(0.5)
                             end
                         end
                     else
@@ -403,7 +433,7 @@ local function StartAutoFarm()
                     end
                 end
             end
-            task.wait(0.25)
+            task.wait(0.15)
         end
         StopMovement()
     end)
@@ -415,6 +445,11 @@ local function StopAutoFarm()
         task.cancel(FarmThread)
         FarmThread = nil
     end
+    if FarmScanThread then
+        task.cancel(FarmScanThread)
+        FarmScanThread = nil
+    end
+    FarmCandidates = {}
     StopMovement()
 end
 
@@ -807,4 +842,4 @@ task.spawn(function()
     end
 end)
 
-print("Ninja Civilization Cheat Menu v10 loaded.")
+print("Ninja Civilization Cheat Menu v11 loaded.")
