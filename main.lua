@@ -1,5 +1,5 @@
--- Ninja Civilization Cheat Menu v8
--- ESP + Auto Farm + Aimbot (только противники + лимит дистанции)
+-- Ninja Civilization Cheat Menu v9
+-- ESP + Auto Farm (ходьба, лимит дистанции) + Aimbot (противники + дистанция) + Speed
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -13,15 +13,19 @@ local State = {
     ESP = false,
     AutoFarm = false,
     Aimbot = false,
+    SpeedEnabled = false,
+    SpeedValue = 50,
     AimPart = "Head",
     FOV = 250,
     AimDistance = 150,
+    FarmDistance = 100,
     ESPColor = Color3.fromRGB(0, 170, 255),
 }
 
 local ESP_Objects = {}
 local AutoFarmConnection = nil
 local AimbotConnection = nil
+local FarmThread = nil
 
 local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("NinjaCheatMenu")
@@ -109,7 +113,7 @@ local function GetAge(player)
     return "?"
 end
 
--- Нейтральные цвета команды, чтобы не считать всех тиммейтами
+-- ==================== TEAM CHECK ====================
 local neutralTeamColors = {
     [BrickColor.new("Medium stone grey")] = true,
     [BrickColor.new("White")] = true,
@@ -120,19 +124,16 @@ local neutralTeamColors = {
 local function IsTeammate(player)
     if player == LocalPlayer then return true end
 
-    -- Team объект
     if player.Team ~= nil and LocalPlayer.Team ~= nil then
         if player.Team == LocalPlayer.Team then return true end
     end
 
-    -- TeamColor (только если не нейтральный)
     if player.TeamColor ~= nil and LocalPlayer.TeamColor ~= nil then
         if not neutralTeamColors[player.TeamColor] and player.TeamColor == LocalPlayer.TeamColor then
             return true
         end
     end
 
-    -- Атрибуты игрока
     local pA = player:GetAttribute("Team")
     local lA = LocalPlayer:GetAttribute("Team")
     if pA ~= nil and lA ~= nil and pA ~= "" and lA ~= "" and pA == lA then
@@ -145,7 +146,6 @@ local function IsTeammate(player)
         return true
     end
 
-    -- Атрибуты персонажа
     local char = player.Character
     local myChar = LocalPlayer.Character
     if char and myChar then
@@ -275,15 +275,18 @@ local function DisableESP()
     end
 end
 
--- ==================== AUTO FARM ====================
-local function FindPlantFiber()
+-- ==================== AUTO FARM (ходьба) ====================
+local function FindPlantFiber(maxDist)
     local closest = nil
-    local closestDist = math.huge
+    local closestDist = maxDist or math.huge
     local char = LocalPlayer.Character
     if not char or not char:FindFirstChild("HumanoidRootPart") then return nil end
     local root = char.HumanoidRootPart
 
-    for _, obj in ipairs(Workspace:GetDescendants()) do
+    local ok, desc = pcall(function() return Workspace:GetDescendants() end)
+    if not ok then return nil end
+
+    for _, obj in ipairs(desc) do
         if obj:IsA("BasePart") then
             local name = obj.Name:lower()
             local parentName = obj.Parent and obj.Parent.Name:lower() or ""
@@ -301,31 +304,80 @@ local function FindPlantFiber()
     return closest
 end
 
-local function StartAutoFarm()
-    State.AutoFarm = true
-    if AutoFarmConnection then AutoFarmConnection:Disconnect() end
-
-    AutoFarmConnection = RunService.Heartbeat:Connect(function()
-        if not State.AutoFarm then return end
-        local char = LocalPlayer.Character
-        if not char or not char:FindFirstChild("HumanoidRootPart") then return end
-
-        local target = FindPlantFiber()
-        if target then
-            char.HumanoidRootPart.CFrame = CFrame.new(target.Position + Vector3.new(0, 3, 0))
-            task.wait(0.2)
-        else
-            task.wait(0.8)
+local function TryInteract(target)
+    local function tryPrompts(inst)
+        if not inst then return false end
+        local ok, desc = pcall(function() return inst:GetDescendants() end)
+        if not ok then return false end
+        for _, d in ipairs(desc) do
+            if d:IsA("ProximityPrompt") then
+                if type(fireproximityprompt) == "function" then
+                    pcall(fireproximityprompt, d)
+                    return true
+                end
+            elseif d:IsA("ClickDetector") then
+                if type(fireclickdetector) == "function" then
+                    pcall(fireclickdetector, d)
+                    return true
+                end
+            end
         end
+        return false
+    end
+
+    if tryPrompts(target) then return end
+    if target.Parent then tryPrompts(target.Parent) end
+end
+
+local function StopMovement()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if hum and root then
+        hum:MoveTo(root.Position)
+    end
+end
+
+local function StartAutoFarm()
+    if State.AutoFarm then return end
+    State.AutoFarm = true
+
+    if FarmThread then task.cancel(FarmThread) end
+    FarmThread = task.spawn(function()
+        while State.AutoFarm do
+            local char = LocalPlayer.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if hum and root and hum.Health > 0 then
+                    local target = FindPlantFiber(State.FarmDistance)
+                    if target then
+                        local dist = (root.Position - target.Position).Magnitude
+                        if dist > 3.5 then
+                            hum:MoveTo(target.Position)
+                        else
+                            hum:MoveTo(root.Position)
+                            TryInteract(target)
+                        end
+                    else
+                        hum:MoveTo(root.Position)
+                    end
+                end
+            end
+            task.wait(0.3)
+        end
+        StopMovement()
     end)
 end
 
 local function StopAutoFarm()
     State.AutoFarm = false
-    if AutoFarmConnection then
-        AutoFarmConnection:Disconnect()
-        AutoFarmConnection = nil
+    if FarmThread then
+        task.cancel(FarmThread)
+        FarmThread = nil
     end
+    StopMovement()
 end
 
 -- ==================== AIMBOT ====================
@@ -388,6 +440,21 @@ local function StopAimbot()
     if AimbotConnection then
         AimbotConnection:Disconnect()
         AimbotConnection = nil
+    end
+end
+
+-- ==================== SPEED ====================
+local function ApplySpeed()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if State.SpeedEnabled then
+        hum.WalkSpeed = State.SpeedValue
+    else
+        if hum.WalkSpeed > 16 then
+            hum.WalkSpeed = 16
+        end
     end
 end
 
@@ -485,7 +552,7 @@ local function CreateMenu()
 
     local tabs = {}
     local tabButtons = {}
-    local tabOrder = { "ESP", "Ферма", "Aimbot" }
+    local tabOrder = { "ESP", "Ферма", "Aimbot", "Скор" }
 
     local function SelectTab(index)
         for i = 1, #tabOrder do
@@ -500,13 +567,13 @@ local function CreateMenu()
 
     for i, name in ipairs(tabOrder) do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 74, 1, 0)
-        btn.Position = UDim2.new(0, (i - 1) * 76, 0, 0)
+        btn.Size = UDim2.new(0, 55, 1, 0)
+        btn.Position = UDim2.new(0, (i - 1) * 57, 0, 0)
         btn.BackgroundColor3 = Color3.fromRGB(15, 55, 95)
         btn.Text = name
         btn.TextColor3 = Color3.fromRGB(255, 255, 255)
         btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 11
+        btn.TextSize = 10
         btn.Parent = tabContainer
         Corner(btn, 6)
 
@@ -521,6 +588,51 @@ local function CreateMenu()
 
         btn.MouseButton1Click:Connect(function()
             SelectTab(i)
+        end)
+    end
+
+    local function makeRow(parent, y, labelText, getVal, setVal, step, minVal, maxVal)
+        local minus = Instance.new("TextButton")
+        minus.Size = UDim2.new(0, 34, 0, 26)
+        minus.Position = UDim2.new(0, 0, 0, y)
+        minus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
+        minus.Text = "-"
+        minus.TextColor3 = Color3.fromRGB(255, 255, 255)
+        minus.Font = Enum.Font.GothamBold
+        minus.TextSize = 14
+        minus.Parent = parent
+        Corner(minus, 6)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -80, 0, 26)
+        lbl.Position = UDim2.new(0, 40, 0, y)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = labelText .. tostring(getVal())
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 11
+        lbl.Parent = parent
+
+        local plus = Instance.new("TextButton")
+        plus.Size = UDim2.new(0, 34, 0, 26)
+        plus.Position = UDim2.new(1, -34, 0, y)
+        plus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
+        plus.Text = "+"
+        plus.TextColor3 = Color3.fromRGB(255, 255, 255)
+        plus.Font = Enum.Font.GothamBold
+        plus.TextSize = 14
+        plus.Parent = parent
+        Corner(plus, 6)
+
+        minus.MouseButton1Click:Connect(function()
+            local v = math.max(minVal, getVal() - step)
+            setVal(v)
+            lbl.Text = labelText .. tostring(v)
+        end)
+        plus.MouseButton1Click:Connect(function()
+            local v = math.min(maxVal, getVal() + step)
+            setVal(v)
+            lbl.Text = labelText .. tostring(v)
         end)
     end
 
@@ -582,19 +694,21 @@ local function CreateMenu()
     end)
 
     local farmHint = Instance.new("TextLabel")
-    farmHint.Size = UDim2.new(1, 0, 0, 36)
+    farmHint.Size = UDim2.new(1, 0, 0, 30)
     farmHint.Position = UDim2.new(0, 0, 0, 38)
     farmHint.BackgroundTransparency = 1
-    farmHint.Text = "Телепортирует к Plant Fiber и собирает."
+    farmHint.Text = "Ходит к Plant Fiber в пределах дистанции."
     farmHint.TextColor3 = Color3.fromRGB(180, 180, 180)
     farmHint.Font = Enum.Font.Gotham
     farmHint.TextSize = 10
     farmHint.TextWrapped = true
     farmHint.Parent = farmPage
 
+    makeRow(farmPage, 72, "Дост: ", function() return State.FarmDistance end,
+        function(v) State.FarmDistance = v end, 25, 25, 500)
+
     -- Aimbot
     local aimPage = tabs["Aimbot"]
-
     local aimToggle = Instance.new("TextButton")
     aimToggle.Size = UDim2.new(1, 0, 0, 28)
     aimToggle.Position = UDim2.new(0, 0, 0, 2)
@@ -636,89 +750,49 @@ local function CreateMenu()
         end
     end)
 
-    -- FOV control
-    local fovMinus = Instance.new("TextButton")
-    fovMinus.Size = UDim2.new(0, 34, 0, 26)
-    fovMinus.Position = UDim2.new(0, 0, 0, 64)
-    fovMinus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
-    fovMinus.Text = "-"
-    fovMinus.TextColor3 = Color3.fromRGB(255, 255, 255)
-    fovMinus.Font = Enum.Font.GothamBold
-    fovMinus.TextSize = 14
-    fovMinus.Parent = aimPage
-    Corner(fovMinus, 6)
+    makeRow(aimPage, 64, "FOV: ", function() return State.FOV end,
+        function(v) State.FOV = v end, 25, 50, 800)
+    makeRow(aimPage, 94, "Дост: ", function() return State.AimDistance end,
+        function(v) State.AimDistance = v end, 25, 25, 1000)
 
-    local fovLabel = Instance.new("TextLabel")
-    fovLabel.Size = UDim2.new(1, -80, 0, 26)
-    fovLabel.Position = UDim2.new(0, 40, 0, 64)
-    fovLabel.BackgroundTransparency = 1
-    fovLabel.Text = "FOV: " .. tostring(State.FOV)
-    fovLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    fovLabel.Font = Enum.Font.GothamBold
-    fovLabel.TextSize = 11
-    fovLabel.Parent = aimPage
-
-    local fovPlus = Instance.new("TextButton")
-    fovPlus.Size = UDim2.new(0, 34, 0, 26)
-    fovPlus.Position = UDim2.new(1, -34, 0, 64)
-    fovPlus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
-    fovPlus.Text = "+"
-    fovPlus.TextColor3 = Color3.fromRGB(255, 255, 255)
-    fovPlus.Font = Enum.Font.GothamBold
-    fovPlus.TextSize = 14
-    fovPlus.Parent = aimPage
-    Corner(fovPlus, 6)
-
-    fovMinus.MouseButton1Click:Connect(function()
-        State.FOV = math.max(50, State.FOV - 25)
-        fovLabel.Text = "FOV: " .. tostring(State.FOV)
-    end)
-    fovPlus.MouseButton1Click:Connect(function()
-        State.FOV = math.min(800, State.FOV + 25)
-        fovLabel.Text = "FOV: " .. tostring(State.FOV)
+    -- Speed
+    local speedPage = tabs["Скор"]
+    local speedToggle = Instance.new("TextButton")
+    speedToggle.Size = UDim2.new(1, 0, 0, 30)
+    speedToggle.Position = UDim2.new(0, 0, 0, 4)
+    speedToggle.BackgroundColor3 = Color3.fromRGB(15, 55, 95)
+    speedToggle.Text = "Скорость: ВЫКЛ"
+    speedToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speedToggle.Font = Enum.Font.GothamBold
+    speedToggle.TextSize = 12
+    speedToggle.Parent = speedPage
+    Corner(speedToggle, 6)
+    speedToggle.MouseButton1Click:Connect(function()
+        State.SpeedEnabled = not State.SpeedEnabled
+        if State.SpeedEnabled then
+            speedToggle.Text = "Скорость: ВКЛ"
+        else
+            speedToggle.Text = "Скорость: ВЫКЛ"
+        end
+        ApplySpeed()
     end)
 
-    -- Distance control
-    local distMinus = Instance.new("TextButton")
-    distMinus.Size = UDim2.new(0, 34, 0, 26)
-    distMinus.Position = UDim2.new(0, 0, 0, 94)
-    distMinus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
-    distMinus.Text = "-"
-    distMinus.TextColor3 = Color3.fromRGB(255, 255, 255)
-    distMinus.Font = Enum.Font.GothamBold
-    distMinus.TextSize = 14
-    distMinus.Parent = aimPage
-    Corner(distMinus, 6)
+    local speedHint = Instance.new("TextLabel")
+    speedHint.Size = UDim2.new(1, 0, 0, 26)
+    speedHint.Position = UDim2.new(0, 0, 0, 38)
+    speedHint.BackgroundTransparency = 1
+    speedHint.Text = "WalkSpeed персонажа."
+    speedHint.TextColor3 = Color3.fromRGB(180, 180, 180)
+    speedHint.Font = Enum.Font.Gotham
+    speedHint.TextSize = 10
+    speedHint.TextWrapped = true
+    speedHint.Parent = speedPage
 
-    local distLabel = Instance.new("TextLabel")
-    distLabel.Size = UDim2.new(1, -80, 0, 26)
-    distLabel.Position = UDim2.new(0, 40, 0, 94)
-    distLabel.BackgroundTransparency = 1
-    distLabel.Text = "Дост: " .. tostring(State.AimDistance)
-    distLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    distLabel.Font = Enum.Font.GothamBold
-    distLabel.TextSize = 11
-    distLabel.Parent = aimPage
-
-    local distPlus = Instance.new("TextButton")
-    distPlus.Size = UDim2.new(0, 34, 0, 26)
-    distPlus.Position = UDim2.new(1, -34, 0, 94)
-    distPlus.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
-    distPlus.Text = "+"
-    distPlus.TextColor3 = Color3.fromRGB(255, 255, 255)
-    distPlus.Font = Enum.Font.GothamBold
-    distPlus.TextSize = 14
-    distPlus.Parent = aimPage
-    Corner(distPlus, 6)
-
-    distMinus.MouseButton1Click:Connect(function()
-        State.AimDistance = math.max(25, State.AimDistance - 25)
-        distLabel.Text = "Дост: " .. tostring(State.AimDistance)
-    end)
-    distPlus.MouseButton1Click:Connect(function()
-        State.AimDistance = math.min(1000, State.AimDistance + 25)
-        distLabel.Text = "Дост: " .. tostring(State.AimDistance)
-    end)
+    makeRow(speedPage, 68, "Скор: ", function() return State.SpeedValue end,
+        function(v)
+            State.SpeedValue = v
+            ApplySpeed()
+        end, 10, 16, 300)
 
     SelectTab(1)
 
@@ -740,13 +814,19 @@ Players.PlayerAdded:Connect(function(player)
     end
 end)
 
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    ApplySpeed()
+end)
+
 task.spawn(function()
     while true do
         if State.ESP then
             UpdateESP()
         end
-        task.wait(0.1)
+        ApplySpeed()
+        task.wait(0.25)
     end
 end)
 
-print("Ninja Civilization Cheat Menu v8 loaded.")
+print("Ninja Civilization Cheat Menu v9 loaded.")
