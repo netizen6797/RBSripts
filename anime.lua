@@ -1,5 +1,5 @@
--- Build Your Anime Team - Draft Helper v3
--- Исходные персонажи (без 33 новых) + меню со сворачиванием/возвратом
+-- Build Your Anime Team - Draft Helper v4
+-- Читает ТОЛЬКО 6 центральных карточек выбора (игнорирует уже выбранных слева/справа)
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -24,6 +24,11 @@ local GROUPS = {
     Common    = { ["D"] = 200 },
 }
 
+local GROUP_SCORE = {
+    DIVINE = 9000, MYTHIC = 6500, LEGENDARY = 3800,
+    EPIC = 2300, RARE = 1500, UNCOMMON = 800, COMMON = 250,
+}
+
 local CHAR_DB = {}
 
 local function addChar(name, tier, order)
@@ -45,20 +50,17 @@ end
 
 -- SSS+
 for i, n in ipairs({ "Hajun", "Sai Akuto", "Yogiri Takatou" }) do addChar(n, "SSS+", i) end
-
 -- SSS
 for i, n in ipairs({
     "Anos Voldigoad", "Anti-Spiral", "Benimaru", "Diablo", "Gobta",
     "Granbell Rosso", "Lordgenome", "Rimuru", "Simon", "Veldanava", "Zeno"
 }) do addChar(n, "SSS", i) end
-
 -- SSS-
 for i, n in ipairs({
     "Beerus", "Belmod", "Champa", "Gogeta", "Grand Priest", "Guy Crimson",
     "Jiren", "Marcarita", "Milim", "Pikachu", "Shin Reglia", "Super Shenron",
     "Vados", "Vegito", "Veldora", "Velzard", "Whis"
 }) do addChar(n, "SSS-", i) end
-
 -- SS+
 for i, n in ipairs({
     "Acnologia", "Android 18", "Carrion", "Clayman", "Cooler", "Frieza",
@@ -67,67 +69,56 @@ for i, n in ipairs({
     "Piccolo", "Ruminas Valentine", "Sailor Mars", "Sailor Moon", "Shinra",
     "Shizu", "Vegeta", "Zegion"
 }) do addChar(n, "SS+", i) end
-
 -- SS
 for i, n in ipairs({
     "Gabiru", "Geld", "Ichigo Kurosaki", "Misha Necron", "Pegasus Seiya",
     "Ranga", "Saitama", "Sosuke Aizen", "Toppo"
 }) do addChar(n, "SS", i) end
-
 -- SS-
 for i, n in ipairs({
     "Cell", "DIO", "Garou", "God", "Gotenks", "Jotaro Kujo",
     "Natsu Dragneel", "Sailor Jupiter", "Testarossa", "Yhwach"
 }) do addChar(n, "SS-", i) end
-
 -- S+
 for i, n in ipairs({
     "Gajeel Redfox", "Kaguya", "Laxus Dreyar", "Meliodas", "Naruto"
 }) do addChar(n, "S+", i) end
-
 -- S
 for i, n in ipairs({
     "Ban", "Boruto", "Diane", "Hagoromo Otsutsuki", "Hashirama",
     "Kakashi", "Kurama", "Madara", "Might Guy", "Minato", "Sung Jinwoo*"
 }) do addChar(n, "S", i) end
-
 -- S-
 for i, n in ipairs({
     "Asta", "Boros", "Eustass Kid", "Imu", "Kaido", "Lucius Zogratis",
     "Marshall D. Teach", "Sasuke", "Satoru Gojo", "St. Ethanbaron V. Nusjuro",
     "St. Topman Warcury", "Whitebeard", "Yuno", "Yuta Okkotsu"
 }) do addChar(n, "S-", i) end
-
 -- A+
 for i, n in ipairs({
     "Ace", "Baraggan Louisenbairn", "Garp", "Hajime Kashimo", "Lucifero",
     "Maki Zenin", "Mask De Masculine", "Ryomen Sukuna*", "Sho Kusakabe",
     "Yamamoto Genryusai", "Zoro"
 }) do addChar(n, "A+", i) end
-
 -- A
-for i, n in ipairs({ "Antares", "Rin Tohsaka", "Saber Alter" }) do addChar(n, "A", i) end
-
+for i, n in ipairs({ "Antares", "Rin Tohsaka", "Saber Alter", "Saber (Artoria)" }) do addChar(n, "A", i) end
 -- A-
 for i, n in ipairs({
     "Charlotte Roselei", "Coyote Starrk", "Gin Ichimaru", "Kozuki Oden",
     "Lilith", "Nacht Faust", "Rukia Kuchiki", "Shinji Hirako",
     "Ulquiorra Cifer", "William Vangeance", "Zenon Zogratis"
 }) do addChar(n, "A-", i) end
-
 -- B+
 for i, n in ipairs({
     "Genos", "Grimmjow Jaegerjaquez", "Katakuri*", "Liebe*", "Luck Voltia",
     "Lumiere Silvamillion Clover*", "Platinum S", "Sion (Instant Death)"
 }) do addChar(n, "B+", i) end
-
 -- B
 for i, n in ipairs({
     "Beelzebub", "Buddha", "Endeavor", "Hades", "Itachi Uchiha",
     "Meruem", "Poseidon", "Qin Shi Huang"
 }) do addChar(n, "B", i) end
 
--- Алиасы
 local ALIASES = {
     ["yogiri"] = "Yogiri Takatou",
     ["anos"] = "Anos Voldigoad",
@@ -146,6 +137,7 @@ local ALIASES = {
     ["grand priest"] = "Grand Priest",
     ["super shenron"] = "Super Shenron",
     ["goku black"] = "Goku Black",
+    ["kashimo"] = "Hajime Kashimo",
 }
 
 -- ==================== НОРМАЛИЗАЦИЯ ====================
@@ -197,6 +189,16 @@ local function matchCharacter(text)
     return nil
 end
 
+local function detectTierFromText(text)
+    local l = tostring(text or ""):lower()
+    for groupName, baseScore in pairs(GROUP_SCORE) do
+        if l:find(groupName:lower(), 1, true) then
+            return { name = groupName, group = groupName, score = baseScore }
+        end
+    end
+    return nil
+end
+
 -- ==================== СОСТОЯНИЕ ====================
 local State = {
     Enabled = true,
@@ -207,7 +209,7 @@ local HighlightGui
 local BoxPool = {}
 local BannerFrame, BannerLabel, StatusLabel
 
--- ==================== УТИЛИТЫ UI ====================
+-- ==================== UI УТИЛИТЫ ====================
 local function Corner(obj, r)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, r or 6)
@@ -327,8 +329,8 @@ local function hideAllBoxes()
     end
 end
 
--- ==================== СКАНИРОВАНИЕ ====================
-local function isVisibleOnScreen(inst)
+-- ==================== СКАНИРОВАНИЕ ТОЛЬКО ЦЕНТРА ====================
+local function isVisibleOnScreen(inst, vp)
     local cur = inst
     while cur and cur ~= game do
         if cur:IsA("GuiObject") and not cur.Visible then
@@ -340,7 +342,6 @@ local function isVisibleOnScreen(inst)
         local pos = inst.AbsolutePosition
         local size = inst.AbsoluteSize
         if size.X < 8 or size.Y < 8 then return false end
-        local vp = Workspace.CurrentCamera.ViewportSize
         if pos.X + size.X < 0 or pos.Y + size.Y < 0 or pos.X > vp.X or pos.Y > vp.Y then
             return false
         end
@@ -348,62 +349,86 @@ local function isVisibleOnScreen(inst)
     return true
 end
 
-local function getCardRect(inst)
+-- Ищем именно прямоугольник карточки в центральной сетке 3x2
+local function getCenterCardRect(inst, vp)
     local cur = inst
-    local bestRect = { pos = inst.AbsolutePosition, size = inst.AbsoluteSize }
-    for _ = 1, 4 do
-        local p = cur.Parent
-        if not p or not p:IsA("GuiObject") then break end
-        local sz = p.AbsoluteSize
-        if sz.X >= 70 and sz.X <= 420 and sz.Y >= 70 and sz.Y <= 500 then
-            bestRect = { pos = p.AbsolutePosition, size = sz }
+    local bestRect = nil
+    for _ = 1, 5 do
+        if not cur or not cur:IsA("GuiObject") then break end
+        local sz = cur.AbsoluteSize
+        local pos = cur.AbsolutePosition
+        local wRatio = sz.X / vp.X
+        local hRatio = sz.Y / vp.Y
+        local cx = (pos.X + sz.X * 0.5) / vp.X
+        local cy = (pos.Y + sz.Y * 0.5) / vp.Y
+
+        -- Размер как у карточки в центре
+        local sizeOk = wRatio >= 0.09 and wRatio <= 0.21
+            and hRatio >= 0.16 and hRatio <= 0.32
+        -- Центр 6 карточек: X 32.5%..67.5%, Y 20%..82%
+        local posOk = cx >= 0.325 and cx <= 0.675
+            and cy >= 0.20 and cy <= 0.82
+
+        if sizeOk and posOk then
+            bestRect = { pos = pos, size = sz, cx = cx, cy = cy }
+            break
         end
-        cur = p
+        cur = cur.Parent
     end
     return bestRect
 end
 
-local function scanCharacterCards()
-    local found = {}
-    local seenRects = {}
+local function scanCenterSixCards()
+    local vp = Workspace.CurrentCamera.ViewportSize
+    if vp.X <= 0 or vp.Y <= 0 then return {} end
+
+    local slots = {} -- ключ сетки -> данные карточки
 
     local function processRoot(root)
         if not root then return end
         local ok, desc = pcall(function() return root:GetDescendants() end)
         if not ok then return end
+
         for _, obj in ipairs(desc) do
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-                local txt = obj.Text or ""
-                if #txt > 0 and #txt < 80 and isVisibleOnScreen(obj) then
-                    local data = matchCharacter(txt)
-                    if data then
-                        local rect = getCardRect(obj)
-                        local key = math.floor(rect.pos.X / 60) .. "_" .. math.floor(rect.pos.Y / 60)
-                        if not seenRects[key] then
-                            seenRects[key] = true
-                            found[#found + 1] = {
-                                data = data,
+            if (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("ImageLabel") or obj:IsA("ImageButton")) then
+                if isVisibleOnScreen(obj, vp) then
+                    local rect = getCenterCardRect(obj, vp)
+                    if rect then
+                        -- Ключ слота из 6 ячеек (3 колонки x 2 ряда)
+                        local slotCol = math.clamp(math.floor((rect.cx - 0.325) / (0.35 / 3)), 0, 2)
+                        local slotRow = math.clamp(math.floor((rect.cy - 0.20) / (0.62 / 2)), 0, 1)
+                        local key = slotRow .. "_" .. slotCol
+
+                        if not slots[key] then
+                            slots[key] = {
                                 pos = rect.pos,
                                 size = rect.size,
-                                rawText = txt,
+                                texts = {},
+                                charData = nil,
+                                tierData = nil,
                             }
                         end
-                    end
-                end
-            elseif obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
-                if isVisibleOnScreen(obj) then
-                    local data = matchCharacter(obj.Name)
-                    if data then
-                        local rect = getCardRect(obj)
-                        local key = math.floor(rect.pos.X / 60) .. "_" .. math.floor(rect.pos.Y / 60)
-                        if not seenRects[key] then
-                            seenRects[key] = true
-                            found[#found + 1] = {
-                                data = data,
-                                pos = rect.pos,
-                                size = rect.size,
-                                rawText = obj.Name,
-                            }
+                        local slot = slots[key]
+
+                        local txt = ""
+                        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                            txt = obj.Text or ""
+                        else
+                            txt = obj.Name or ""
+                        end
+
+                        if #txt > 0 and #txt < 80 then
+                            slot.texts[#slot.texts + 1] = txt
+                            local matched = matchCharacter(txt)
+                            if matched then
+                                if not slot.charData then
+                                    slot.charData = matched
+                                end
+                            end
+                            local tierMatched = detectTierFromText(txt)
+                            if tierMatched then
+                                slot.tierData = tierMatched
+                            end
                         end
                     end
                 end
@@ -413,7 +438,30 @@ local function scanCharacterCards()
 
     processRoot(playerGui)
     processRoot(Workspace)
-    return found
+
+    local result = {}
+    for _, slot in pairs(slots) do
+        -- Если персонаж не в базе, но на карточке виден тир (например COMMON), берём его
+        local data = slot.charData
+        if not data then
+            local fallbackTier = slot.tierData and slot.tierData.group or "COMMON"
+            local fallbackScore = GROUP_SCORE[fallbackTier] or 250
+            data = {
+                name = slot.texts[1] or "Unknown",
+                tier = fallbackTier,
+                group = fallbackTier,
+                score = fallbackScore,
+            }
+        end
+        result[#result + 1] = {
+            data = data,
+            pos = slot.pos,
+            size = slot.size,
+            rawText = table.concat(slot.texts, " | "),
+        }
+    end
+
+    return result
 end
 
 local function updateScan()
@@ -425,10 +473,10 @@ local function updateScan()
         return
     end
 
-    local cards = scanCharacterCards()
+    local cards = scanCenterSixCards()
     if #cards == 0 then
         BannerFrame.Visible = false
-        if StatusLabel then StatusLabel.Text = "Персонажи не найдены" end
+        if StatusLabel then StatusLabel.Text = "Центральные 6 карточек не найдены" end
         return
     end
 
@@ -469,7 +517,7 @@ local function updateScan()
     end
 
     if StatusLabel then
-        StatusLabel.Text = string.format("Найдено: %d | %s (%s)", #cards, best.data.name, best.data.tier)
+        StatusLabel.Text = string.format("Центр: %d карт | Выбор: %s (%s)", #cards, best.data.name, best.data.tier)
     end
 end
 
@@ -557,7 +605,6 @@ local function CreateMenu()
         main.Visible = false
         floatBtn.Visible = true
     end
-
     local function showMenu()
         main.Visible = true
         floatBtn.Visible = false
@@ -608,7 +655,7 @@ local function CreateMenu()
     scanBtn.Size = UDim2.new(1, -16, 0, 26)
     scanBtn.Position = UDim2.new(0, 8, 0, 110)
     scanBtn.BackgroundColor3 = Color3.fromRGB(20, 70, 120)
-    scanBtn.Text = "Сканировать сейчас"
+    scanBtn.Text = "Сканировать центр"
     scanBtn.TextColor3 = Color3.new(1, 1, 1)
     scanBtn.Font = Enum.Font.GothamBold
     scanBtn.TextSize = 11
@@ -646,4 +693,4 @@ task.spawn(function()
     end
 end)
 
-print("Build Your Anime Team Draft Helper v3 loaded.")
+print("Build Your Anime Team Draft Helper v4 (center 6 only) loaded.")
