@@ -1,6 +1,6 @@
--- Ninja Civilization Cheat Menu
+-- Ninja Civilization Cheat Menu v2
 -- ESP + Auto Farm (Plant Fiber) + Aimbot
--- Работает через loadstring(game:HttpGet("ССЫЛКА_НА_ЭТОТ_ФАЙЛ"))()
+-- С плавающей кнопкой MENU и защитой от пропадания
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -20,11 +20,15 @@ local State = {
     ESPColor = Color3.fromRGB(0, 170, 255),
 }
 
-local ESP_Objects = {}      -- [player] = {highlight=..., billboard=...}
+local ESP_Objects = {}
 local AutoFarmConnection = nil
 local AimbotConnection = nil
 
--- ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
+-- Удаляем старое меню, если скрипт запустили повторно
+local oldGui = LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("NinjaCheatMenu")
+if oldGui then oldGui:Destroy() end
+
+-- ==================== ВСПОМОГАТЕЛЬНЫЕ ====================
 local function Corner(obj, radius)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, radius or 8)
@@ -40,7 +44,51 @@ local function Stroke(obj, color, thickness)
     return s
 end
 
--- Получить возраст игрока (пробуем разные места)
+local function MakeDraggable(frame, dragArea)
+    local dragging = false
+    local dragInput = nil
+    local dragStart = nil
+    local startPos = nil
+
+    local function update(input)
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
+        )
+    end
+
+    dragArea.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    dragArea.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            update(input)
+        end
+    end)
+end
+
 local function GetAge(player)
     local age = player:GetAttribute("Age")
     if age then return tostring(age) end
@@ -60,7 +108,6 @@ local function CreateESP(player)
     ESP_Objects[player] = espData
 
     local function SetupCharacter(character)
-        -- Highlight
         local highlight = character:FindFirstChild("CHEAT_Highlight")
         if not highlight then
             highlight = Instance.new("Highlight")
@@ -73,7 +120,6 @@ local function CreateESP(player)
         end
         espData.highlight = highlight
 
-        -- BillboardGui с именем, возрастом и расстоянием
         local head = character:FindFirstChild("Head")
         if head then
             local old = head:FindFirstChild("CHEAT_Billboard")
@@ -81,7 +127,7 @@ local function CreateESP(player)
 
             local billboard = Instance.new("BillboardGui")
             billboard.Name = "CHEAT_Billboard"
-            billboard.Size = UDim2.new(0, 150, 0, 50)
+            billboard.Size = UDim2.new(0, 170, 0, 50)
             billboard.StudsOffset = Vector3.new(0, 3, 0)
             billboard.AlwaysOnTop = true
             billboard.Adornee = head
@@ -117,7 +163,6 @@ end
 local function RemoveESP(player)
     local espData = ESP_Objects[player]
     if not espData then return end
-
     if espData.highlight and espData.highlight.Parent then
         espData.highlight:Destroy()
     end
@@ -131,19 +176,19 @@ local function UpdateESP()
     for player, espData in pairs(ESP_Objects) do
         if not player.Parent then
             RemoveESP(player)
-        else
-            -- Обновляем текст (имя, возраст, расстояние)
-            if espData.billboard and espData.billboard.Parent then
-                local label = espData.billboard:FindFirstChild("InfoLabel")
-                if label then
-                    local character = player.Character
-                    if character and character:FindFirstChild("Head") then
-                        local head = character.Head
-                        local distance = (Camera.CFrame.Position - head.Position).Magnitude
-                        local name = player.DisplayName
-                        local age = GetAge(player)
-                        label.Text = string.format("%s | Age: %s | %.0f m", name, age, distance)
-                    end
+        elseif espData.billboard and espData.billboard.Parent then
+            local label = espData.billboard:FindFirstChild("InfoLabel")
+            if label then
+                local character = player.Character
+                if character and character:FindFirstChild("Head") then
+                    local head = character.Head
+                    local distance = (Camera.CFrame.Position - head.Position).Magnitude
+                    label.Text = string.format(
+                        "%s | Age: %s | %.0f m",
+                        player.DisplayName,
+                        GetAge(player),
+                        distance
+                    )
                 end
             end
         end
@@ -155,11 +200,6 @@ local function EnableESP()
     for _, player in ipairs(Players:GetPlayers()) do
         CreateESP(player)
     end
-    Players.PlayerAdded:Connect(function(player)
-        if State.ESP then
-            CreateESP(player)
-        end
-    end)
 end
 
 local function DisableESP()
@@ -169,7 +209,7 @@ local function DisableESP()
     end
 end
 
--- ==================== AUTO FARM (Plant Fiber) ====================
+-- ==================== AUTO FARM ====================
 local function FindPlantFiber()
     local closest = nil
     local closestDist = math.huge
@@ -226,19 +266,21 @@ local function GetTarget()
     local viewportCenter = Camera.ViewportSize / 2
 
     for _, player in ipairs(Players:GetPlayers()) do
-        if player == LocalPlayer then continue end
-        local char = player.Character
-        if not char then continue end
-        local part = char:FindFirstChild(State.AimPart)
-        if not part then continue end
-
-        local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
-        if not onScreen then continue end
-
-        local dist = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
-        if dist < closestDist then
-            closestDist = dist
-            closest = part
+        if player ~= LocalPlayer then
+            local char = player.Character
+            if char then
+                local part = char:FindFirstChild(State.AimPart)
+                if part then
+                    local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
+                        if dist < closestDist then
+                            closestDist = dist
+                            closest = part
+                        end
+                    end
+                end
+            end
         end
     end
     return closest
@@ -270,39 +312,56 @@ local function CreateMenu()
     local screenGui = Instance.new("ScreenGui")
     screenGui.Name = "NinjaCheatMenu"
     screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
+    -- Основное окно
     local mainFrame = Instance.new("Frame")
     mainFrame.Name = "MainFrame"
     mainFrame.Size = UDim2.new(0, 350, 0, 480)
     mainFrame.Position = UDim2.new(0.5, -175, 0.5, -240)
     mainFrame.BackgroundColor3 = Color3.fromRGB(5, 20, 40)
     mainFrame.BorderSizePixel = 0
+    mainFrame.Active = true
     mainFrame.Parent = screenGui
     Corner(mainFrame, 12)
     Stroke(mainFrame, Color3.fromRGB(0, 170, 255), 2)
 
-    -- Заголовок
+    -- Шапка
     local header = Instance.new("Frame")
     header.Name = "Header"
     header.Size = UDim2.new(1, 0, 0, 45)
     header.BackgroundColor3 = Color3.fromRGB(0, 90, 170)
     header.BorderSizePixel = 0
+    header.Active = true
     header.Parent = mainFrame
     Corner(header, 12)
 
     local title = Instance.new("TextLabel")
-    title.Size = UDim2.new(1, -20, 1, 0)
+    title.Size = UDim2.new(1, -75, 1, 0)
     title.Position = UDim2.new(0, 15, 0, 0)
     title.BackgroundTransparency = 1
     title.Text = "NINJA CIVILIZATION CHEAT"
     title.TextColor3 = Color3.fromRGB(255, 255, 255)
     title.Font = Enum.Font.GothamBold
-    title.TextSize = 16
+    title.TextSize = 15
     title.TextXAlignment = Enum.TextXAlignment.Left
     title.Parent = header
 
-    -- Кнопка закрытия
+    -- Кнопка свернуть
+    local minimizeBtn = Instance.new("TextButton")
+    minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
+    minimizeBtn.Position = UDim2.new(1, -70, 0, 7)
+    minimizeBtn.BackgroundColor3 = Color3.fromRGB(230, 170, 0)
+    minimizeBtn.Text = "—"
+    minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minimizeBtn.Font = Enum.Font.GothamBold
+    minimizeBtn.TextSize = 18
+    minimizeBtn.Parent = header
+    Corner(minimizeBtn, 6)
+
+    -- Кнопка скрыть (свернуть, не удалять)
     local closeBtn = Instance.new("TextButton")
     closeBtn.Size = UDim2.new(0, 30, 0, 30)
     closeBtn.Position = UDim2.new(1, -35, 0, 7)
@@ -312,11 +371,45 @@ local function CreateMenu()
     closeBtn.Font = Enum.Font.GothamBold
     closeBtn.Parent = header
     Corner(closeBtn, 6)
-    closeBtn.MouseButton1Click:Connect(function()
-        screenGui:Destroy()
+
+    -- Плавающая кнопка MENU
+    local floatingBtn = Instance.new("TextButton")
+    floatingBtn.Name = "FloatingMenuButton"
+    floatingBtn.Size = UDim2.new(0, 68, 0, 68)
+    floatingBtn.Position = UDim2.new(0, 15, 0.38, 0)
+    floatingBtn.BackgroundColor3 = Color3.fromRGB(0, 90, 170)
+    floatingBtn.Text = "MENU"
+    floatingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    floatingBtn.Font = Enum.Font.GothamBold
+    floatingBtn.TextSize = 13
+    floatingBtn.Active = true
+    floatingBtn.ZIndex = 50
+    floatingBtn.Parent = screenGui
+    Corner(floatingBtn, 34)
+    Stroke(floatingBtn, Color3.fromRGB(0, 200, 255), 2)
+
+    local function toggleMenu()
+        mainFrame.Visible = not mainFrame.Visible
+        floatingBtn.Text = mainFrame.Visible and "MENU" or "OPEN"
+    end
+
+    minimizeBtn.MouseButton1Click:Connect(function()
+        mainFrame.Visible = false
+        floatingBtn.Text = "OPEN"
     end)
 
-    -- Контейнер для вкладок
+    closeBtn.MouseButton1Click:Connect(function()
+        mainFrame.Visible = false
+        floatingBtn.Text = "OPEN"
+    end)
+
+    floatingBtn.MouseButton1Click:Connect(toggleMenu)
+
+    -- Перетаскивание окна за шапку и плавающей кнопки
+    MakeDraggable(mainFrame, header)
+    MakeDraggable(floatingBtn, floatingBtn)
+
+    -- Вкладки
     local tabContainer = Instance.new("Frame")
     tabContainer.Size = UDim2.new(1, -20, 0, 40)
     tabContainer.Position = UDim2.new(0, 10, 0, 50)
@@ -363,7 +456,7 @@ local function CreateMenu()
         end)
     end
 
-    -- Вкладка ESP
+    -- ESP
     CreateTab("ESP")
     local espPage = tabs["ESP"]
     local espToggle = Instance.new("TextButton")
@@ -386,7 +479,7 @@ local function CreateMenu()
         end
     end)
 
-    -- Вкладка Auto Farm
+    -- Auto Farm
     CreateTab("Auto Farm")
     local farmPage = tabs["Auto Farm"]
     local farmToggle = Instance.new("TextButton")
@@ -420,7 +513,7 @@ local function CreateMenu()
     farmHint.TextWrapped = true
     farmHint.Parent = farmPage
 
-    -- Вкладка Aimbot
+    -- Aimbot
     CreateTab("Aimbot")
     local aimPage = tabs["Aimbot"]
     local aimToggle = Instance.new("TextButton")
@@ -454,14 +547,21 @@ local function CreateMenu()
     aimHint.TextWrapped = true
     aimHint.Parent = aimPage
 
-    -- По умолчанию открываем ESP
+    -- Открываем вкладку ESP по умолчанию
     tabButtons["ESP"].MouseButton1Click:Fire()
+
+    -- Клавиша для ПК (RightShift) — открыть/скрыть меню
+    UIS.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.KeyCode == Enum.KeyCode.RightShift then
+            toggleMenu()
+        end
+    end)
 end
 
 -- ==================== ЗАПУСК ====================
 CreateMenu()
 
--- Обновление ESP каждые 0.1 сек
 task.spawn(function()
     while true do
         if State.ESP then
@@ -471,4 +571,4 @@ task.spawn(function()
     end
 end)
 
-print("Ninja Civilization Cheat Menu loaded.")
+print("Ninja Civilization Cheat Menu v2 loaded.")
