@@ -1,5 +1,5 @@
--- Ninja Civilization Cheat Menu v9
--- ESP + Auto Farm (ходьба, лимит дистанции) + Aimbot (противники + дистанция) + Speed
+-- Ninja Civilization Cheat Menu v10
+-- ESP + Auto Farm (ProximityPrompt Harvest) + Aimbot (только противники + дистанция)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -13,17 +13,14 @@ local State = {
     ESP = false,
     AutoFarm = false,
     Aimbot = false,
-    SpeedEnabled = false,
-    SpeedValue = 50,
     AimPart = "Head",
     FOV = 250,
     AimDistance = 150,
-    FarmDistance = 100,
+    FarmDistance = 150,
     ESPColor = Color3.fromRGB(0, 170, 255),
 }
 
 local ESP_Objects = {}
-local AutoFarmConnection = nil
 local AimbotConnection = nil
 local FarmThread = nil
 
@@ -275,58 +272,96 @@ local function DisableESP()
     end
 end
 
--- ==================== AUTO FARM (ходьба) ====================
-local function FindPlantFiber(maxDist)
-    local closest = nil
-    local closestDist = maxDist or math.huge
+-- ==================== AUTO FARM ====================
+local function GetPartFromInstance(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst end
+    local ok, part = pcall(function()
+        return inst:FindFirstChildWhichIsA("BasePart", true)
+    end)
+    if ok and part then return part end
+    local parent = inst.Parent
+    if parent and parent:IsA("BasePart") then return parent end
+    return nil
+end
+
+local function isPlantPrompt(prompt)
+    local objText = tostring(prompt.ObjectText or ""):lower()
+    local actText = tostring(prompt.ActionText or ""):lower()
+    local pName = prompt.Parent and tostring(prompt.Parent.Name):lower() or ""
+
+    if objText:find("plant", 1, true) or objText:find("fiber", 1, true) or objText:find("herb", 1, true) then
+        return true
+    end
+    if actText:find("harvest", 1, true) or actText:find("collect", 1, true) then
+        return true
+    end
+    if pName:find("plant", 1, true) or pName:find("fiber", 1, true) or pName:find("herb", 1, true) then
+        return true
+    end
+    return false
+end
+
+local function FindFarmTarget(maxDist)
     local char = LocalPlayer.Character
-    if not char or not char:FindFirstChild("HumanoidRootPart") then return nil end
-    local root = char.HumanoidRootPart
+    if not char then return nil end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+
+    local bestReady = nil
+    local bestReadyDist = maxDist or math.huge
+    local bestWaiting = nil
+    local bestWaitingDist = maxDist or math.huge
 
     local ok, desc = pcall(function() return Workspace:GetDescendants() end)
     if not ok then return nil end
 
     for _, obj in ipairs(desc) do
-        if obj:IsA("BasePart") then
-            local name = obj.Name:lower()
-            local parentName = obj.Parent and obj.Parent.Name:lower() or ""
-            if name:find("plant", 1, true) or name:find("fiber", 1, true) or name:find("herb", 1, true)
-                or parentName:find("plant", 1, true) or parentName:find("fiber", 1, true)
-                or parentName:find("herb", 1, true) then
-                local dist = (root.Position - obj.Position).Magnitude
-                if dist < closestDist then
-                    closestDist = dist
-                    closest = obj
+        if obj:IsA("ProximityPrompt") then
+            if isPlantPrompt(obj) then
+                local part = GetPartFromInstance(obj.Parent)
+                if part then
+                    local dist = (root.Position - part.Position).Magnitude
+                    if dist <= (maxDist or math.huge) then
+                        local isReady = obj.Enabled and obj.Parent and obj.Parent.Parent ~= nil
+                        if isReady then
+                            if dist < bestReadyDist then
+                                bestReadyDist = dist
+                                bestReady = { part = part, prompt = obj, pos = part.Position, dist = dist }
+                            end
+                        else
+                            if dist < bestWaitingDist then
+                                bestWaitingDist = dist
+                                bestWaiting = { part = part, prompt = obj, pos = part.Position, dist = dist }
+                            end
+                        end
+                    end
                 end
             end
         end
     end
-    return closest
+
+    if bestReady then return bestReady end
+    return bestWaiting
 end
 
-local function TryInteract(target)
-    local function tryPrompts(inst)
-        if not inst then return false end
-        local ok, desc = pcall(function() return inst:GetDescendants() end)
-        if not ok then return false end
-        for _, d in ipairs(desc) do
-            if d:IsA("ProximityPrompt") then
-                if type(fireproximityprompt) == "function" then
-                    pcall(fireproximityprompt, d)
-                    return true
-                end
-            elseif d:IsA("ClickDetector") then
-                if type(fireclickdetector) == "function" then
-                    pcall(fireclickdetector, d)
-                    return true
-                end
-            end
-        end
-        return false
+local function FirePrompt(prompt)
+    if not prompt or not prompt.Parent then return end
+    if type(fireproximityprompt) == "function" then
+        local ok = pcall(fireproximityprompt, prompt)
+        if ok then return end
     end
 
-    if tryPrompts(target) then return end
-    if target.Parent then tryPrompts(target.Parent) end
+    pcall(function()
+        if prompt.Enabled then
+            local origHold = prompt.HoldDuration
+            prompt.HoldDuration = 0
+            prompt:InputHoldBegin()
+            task.wait(0.05)
+            prompt:InputHoldEnd()
+            prompt.HoldDuration = origHold
+        end
+    end)
 end
 
 local function StopMovement()
@@ -351,21 +386,24 @@ local function StartAutoFarm()
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 local root = char:FindFirstChild("HumanoidRootPart")
                 if hum and root and hum.Health > 0 then
-                    local target = FindPlantFiber(State.FarmDistance)
+                    local target = FindFarmTarget(State.FarmDistance)
                     if target then
-                        local dist = (root.Position - target.Position).Magnitude
-                        if dist > 3.5 then
-                            hum:MoveTo(target.Position)
+                        local dist = (root.Position - target.pos).Magnitude
+                        if dist > 5.5 then
+                            hum:MoveTo(target.pos)
                         else
                             hum:MoveTo(root.Position)
-                            TryInteract(target)
+                            if target.prompt and target.prompt.Enabled then
+                                FirePrompt(target.prompt)
+                                task.wait(0.5)
+                            end
                         end
                     else
                         hum:MoveTo(root.Position)
                     end
                 end
             end
-            task.wait(0.3)
+            task.wait(0.25)
         end
         StopMovement()
     end)
@@ -440,21 +478,6 @@ local function StopAimbot()
     if AimbotConnection then
         AimbotConnection:Disconnect()
         AimbotConnection = nil
-    end
-end
-
--- ==================== SPEED ====================
-local function ApplySpeed()
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    if State.SpeedEnabled then
-        hum.WalkSpeed = State.SpeedValue
-    else
-        if hum.WalkSpeed > 16 then
-            hum.WalkSpeed = 16
-        end
     end
 end
 
@@ -552,7 +575,7 @@ local function CreateMenu()
 
     local tabs = {}
     local tabButtons = {}
-    local tabOrder = { "ESP", "Ферма", "Aimbot", "Скор" }
+    local tabOrder = { "ESP", "Ферма", "Aimbot" }
 
     local function SelectTab(index)
         for i = 1, #tabOrder do
@@ -567,13 +590,13 @@ local function CreateMenu()
 
     for i, name in ipairs(tabOrder) do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 55, 1, 0)
-        btn.Position = UDim2.new(0, (i - 1) * 57, 0, 0)
+        btn.Size = UDim2.new(0, 74, 1, 0)
+        btn.Position = UDim2.new(0, (i - 1) * 76, 0, 0)
         btn.BackgroundColor3 = Color3.fromRGB(15, 55, 95)
         btn.Text = name
         btn.TextColor3 = Color3.fromRGB(255, 255, 255)
         btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 10
+        btn.TextSize = 11
         btn.Parent = tabContainer
         Corner(btn, 6)
 
@@ -697,7 +720,7 @@ local function CreateMenu()
     farmHint.Size = UDim2.new(1, 0, 0, 30)
     farmHint.Position = UDim2.new(0, 0, 0, 38)
     farmHint.BackgroundTransparency = 1
-    farmHint.Text = "Ходит к Plant Fiber в пределах дистанции."
+    farmHint.Text = "Ходит к Plant Fiber и жмёт Harvest."
     farmHint.TextColor3 = Color3.fromRGB(180, 180, 180)
     farmHint.Font = Enum.Font.Gotham
     farmHint.TextSize = 10
@@ -755,45 +778,6 @@ local function CreateMenu()
     makeRow(aimPage, 94, "Дост: ", function() return State.AimDistance end,
         function(v) State.AimDistance = v end, 25, 25, 1000)
 
-    -- Speed
-    local speedPage = tabs["Скор"]
-    local speedToggle = Instance.new("TextButton")
-    speedToggle.Size = UDim2.new(1, 0, 0, 30)
-    speedToggle.Position = UDim2.new(0, 0, 0, 4)
-    speedToggle.BackgroundColor3 = Color3.fromRGB(15, 55, 95)
-    speedToggle.Text = "Скорость: ВЫКЛ"
-    speedToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
-    speedToggle.Font = Enum.Font.GothamBold
-    speedToggle.TextSize = 12
-    speedToggle.Parent = speedPage
-    Corner(speedToggle, 6)
-    speedToggle.MouseButton1Click:Connect(function()
-        State.SpeedEnabled = not State.SpeedEnabled
-        if State.SpeedEnabled then
-            speedToggle.Text = "Скорость: ВКЛ"
-        else
-            speedToggle.Text = "Скорость: ВЫКЛ"
-        end
-        ApplySpeed()
-    end)
-
-    local speedHint = Instance.new("TextLabel")
-    speedHint.Size = UDim2.new(1, 0, 0, 26)
-    speedHint.Position = UDim2.new(0, 0, 0, 38)
-    speedHint.BackgroundTransparency = 1
-    speedHint.Text = "WalkSpeed персонажа."
-    speedHint.TextColor3 = Color3.fromRGB(180, 180, 180)
-    speedHint.Font = Enum.Font.Gotham
-    speedHint.TextSize = 10
-    speedHint.TextWrapped = true
-    speedHint.Parent = speedPage
-
-    makeRow(speedPage, 68, "Скор: ", function() return State.SpeedValue end,
-        function(v)
-            State.SpeedValue = v
-            ApplySpeed()
-        end, 10, 16, 300)
-
     SelectTab(1)
 
     UIS.InputBegan:Connect(function(input, gameProcessed)
@@ -814,19 +798,13 @@ Players.PlayerAdded:Connect(function(player)
     end
 end)
 
-LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    ApplySpeed()
-end)
-
 task.spawn(function()
     while true do
         if State.ESP then
             UpdateESP()
         end
-        ApplySpeed()
-        task.wait(0.25)
+        task.wait(0.1)
     end
 end)
 
-print("Ninja Civilization Cheat Menu v9 loaded.")
+print("Ninja Civilization Cheat Menu v10 loaded.")
