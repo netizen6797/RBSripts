@@ -1,6 +1,5 @@
--- Murder Mystery Cheat v2
--- ESP ролей + Silent Aim с белым FOV кругом + умное наведение + проверка стен
--- Исправлено: origin выстрела больше не подменяется, поэтому пистолет стреляет
+-- Murder Mystery Cheat v3
+-- ESP ролей + Silent Aim с безопасным хуком (pcall fallback) + белый FOV круг
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -203,7 +202,7 @@ end
 
 _G.MM.GetTarget = GetTarget
 
--- ==================== SILENT AIM ARGS ====================
+-- ==================== SILENT AIM ====================
 local function getAimOrigin()
     local char = LocalPlayer.Character
     if char then
@@ -217,21 +216,8 @@ local function getAimOrigin()
     return Vector3.new(0, 0, 0)
 end
 
-local function isOriginLike(v, localOrigin)
-    return (v - localOrigin).Magnitude < 30
-end
-
-local function redirectVector(v, targetPos, localOrigin, isFirstOriginCandidate)
-    -- Если это похоже на origin (позиция ствола/игрока), не трогаем
-    if isFirstOriginCandidate and isOriginLike(v, localOrigin) then
-        return v, false
-    end
-    -- Если вектор короткий (unit-направление)
-    if v.Magnitude <= 5 then
-        return (targetPos - localOrigin).Unit, true
-    end
-    -- Если это точка попадания / направление на цель
-    return targetPos, true
+local function isNearOrigin(v, localOrigin)
+    return (v - localOrigin).Magnitude < 25
 end
 
 function _G.MM.ProcessArgs(self, method, args)
@@ -239,6 +225,7 @@ function _G.MM.ProcessArgs(self, method, args)
     pcall(function() name = self.Name or "" end)
     if name == "" then pcall(function() name = self:GetFullName() end) end
     local nl = tostring(name):lower()
+
     local keywords = {"shoot","fire","gun","pistol","revolver","bullet","projectile","attack","hit","knife","slash","stab","throw","shot","damage","weapon"}
     local ok = false
     for _, kw in ipairs(keywords) do
@@ -248,134 +235,125 @@ function _G.MM.ProcessArgs(self, method, args)
 
     local target = GetTarget()
     if not target then return nil end
-    local camera = Workspace.CurrentCamera
-    if not camera then return nil end
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
     local targetPos = target.pos
     local localOrigin = getAimOrigin()
 
+    local n = args.n or #args
     local newArgs = {}
-    local replacedAny = false
+    local modified = false
 
-    -- Собираем индексы Vector3 / CFrame на верхнем уровне
-    local vecIdx = {}
-    for i = 1, (args.n or #args) do
-        local v = args[i]
-        if typeof(v) == "Vector3" or typeof(v) == "CFrame" then
-            vecIdx[#vecIdx + 1] = i
-        end
-    end
-
-    for i = 1, (args.n or #args) do
+    for i = 1, n do
         local v = args[i]
         if typeof(v) == "Vector3" then
-            if #vecIdx == 1 then
-                -- Один вектор: это направление или hitPos
-                local originGuess = localOrigin
+            if isNearOrigin(v, localOrigin) then
+                newArgs[i] = v
+            else
                 if v.Magnitude <= 5 then
-                    newArgs[i] = (targetPos - originGuess).Unit
+                    newArgs[i] = (targetPos - localOrigin).Unit
                 else
                     newArgs[i] = targetPos
                 end
-                replacedAny = true
-            elseif #vecIdx >= 2 then
-                if i == vecIdx[1] then
-                    -- Первый вектор: если это origin — оставляем, иначе заменяем
-                    if isOriginLike(v, localOrigin) then
+                modified = true
+            end
+        elseif typeof(v) == "CFrame" then
+            if isNearOrigin(v.Position, localOrigin) then
+                newArgs[i] = v
+            else
+                local dir = targetPos - v.Position
+                if dir.Magnitude > 0.1 then
+                    local okLook, newCf = pcall(function() return CFrame.lookAt(v.Position, targetPos) end)
+                    if okLook and newCf then
+                        newArgs[i] = newCf
+                        modified = true
+                    else
                         newArgs[i] = v
-                    else
-                        local nv, rep = redirectVector(v, targetPos, localOrigin, false)
-                        newArgs[i] = nv
-                        if rep then replacedAny = true end
-                    end
-                elseif i == vecIdx[2] then
-                    -- Второй вектор: направление или точка попадания
-                    local firstV = args[vecIdx[1]]
-                    local originForCalc = firstV
-                    if isOriginLike(v, localOrigin) and not isOriginLike(firstV, localOrigin) then
-                        -- Перепутан порядок: второй — origin, тогда меняем первый
-                        originForCalc = v
-                        if firstV.Magnitude <= 5 then
-                            newArgs[i] = v
-                            newArgs[vecIdx[1]] = (targetPos - v).Unit
-                        else
-                            newArgs[i] = v
-                            newArgs[vecIdx[1]] = targetPos
-                        end
-                        replacedAny = true
-                    else
-                        if v.Magnitude <= 5 then
-                            newArgs[i] = (targetPos - originForCalc).Unit
-                        else
-                            newArgs[i] = targetPos
-                        end
-                        replacedAny = true
                     end
                 else
                     newArgs[i] = v
                 end
             end
-        elseif typeof(v) == "CFrame" then
-            newArgs[i] = CFrame.lookAt(v.Position, targetPos)
-            replacedAny = true
         elseif type(v) == "table" then
             local nt = {}
-            local modified = false
+            local subMod = false
             for k, tv in pairs(v) do
                 if typeof(tv) == "Vector3" then
-                    if tv.Magnitude <= 5 then
-                        nt[k] = (targetPos - localOrigin).Unit
+                    if not isNearOrigin(tv, localOrigin) then
+                        if tv.Magnitude <= 5 then nt[k] = (targetPos - localOrigin).Unit
+                        else nt[k] = targetPos end
+                        subMod = true
                     else
-                        nt[k] = targetPos
+                        nt[k] = tv
                     end
-                    modified = true
                 elseif typeof(tv) == "CFrame" then
-                    nt[k] = CFrame.lookAt(tv.Position, targetPos)
-                    modified = true
+                    if not isNearOrigin(tv.Position, localOrigin) then
+                        local okLook, newCf = pcall(function() return CFrame.lookAt(tv.Position, targetPos) end)
+                        if okLook and newCf then
+                            nt[k] = newCf
+                            subMod = true
+                        else
+                            nt[k] = tv
+                        end
+                    else
+                        nt[k] = tv
+                    end
                 else
                     nt[k] = tv
                 end
             end
             newArgs[i] = nt
-            if modified then replacedAny = true end
+            if subMod then modified = true end
         else
             newArgs[i] = v
         end
     end
 
-    if not replacedAny then return nil end
-    newArgs.n = args.n or #newArgs
+    if not modified then return nil end
+    newArgs.n = n
     return newArgs
 end
 
 -- ==================== ХУК ====================
+local hookOk = false
 if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not _G.MM_HOOKED then
     _G.MM_HOOKED = true
-    local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-        local method = getnamecallmethod()
-        if method == "FireServer" or method == "InvokeServer" then
-            local mm = _G.MM
-            if mm and mm.State and mm.State.SilentAim and mm.ProcessArgs then
-                local okType, isRemote = pcall(function()
-                    return self:IsA("RemoteEvent") or self:IsA("RemoteFunction") or self.ClassName == "UnreliableRemoteEvent"
-                end)
-                if okType and isRemote then
-                    local args = pack(...)
-                    local okProc, newArgs = pcall(mm.ProcessArgs, self, method, args)
-                    if okProc and newArgs then
-                        local okCall, r1, r2, r3, r4, r5, r6, r7, r8
-                        if method == "InvokeServer" then
-                            r1, r2, r3, r4, r5, r6, r7, r8 = oldNamecall(self, unpack(newArgs, 1, newArgs.n))
-                            return r1, r2, r3, r4, r5, r6, r7, r8
-                        else
-                            return oldNamecall(self, unpack(newArgs, 1, newArgs.n))
+    local okHook, errHook = pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            if method == "FireServer" or method == "InvokeServer" then
+                local mm = _G.MM
+                if mm and mm.State and mm.State.SilentAim and mm.ProcessArgs then
+                    local okType, isRemote = pcall(function()
+                        return self:IsA("RemoteEvent") or self:IsA("RemoteFunction") or self.ClassName == "UnreliableRemoteEvent"
+                    end)
+                    if okType and isRemote then
+                        local args = pack(...)
+                        local okProc, newArgs = pcall(mm.ProcessArgs, self, method, args)
+                        if okProc and newArgs then
+                            if method == "InvokeServer" then
+                                local res = pack(pcall(oldNamecall, self, unpack(newArgs, 1, newArgs.n)))
+                                if res[1] then
+                                    return unpack(res, 2, res.n)
+                                end
+                                return oldNamecall(self, ...)
+                            else
+                                local okCall = pcall(oldNamecall, self, unpack(newArgs, 1, newArgs.n))
+                                if okCall then return end
+                                return oldNamecall(self, ...)
+                            end
                         end
                     end
                 end
             end
-        end
-        return oldNamecall(self, ...)
+            return oldNamecall(self, ...)
+        end)
+        hookOk = true
     end)
+    if not okHook then
+        hookOk = false
+    end
 end
 
 -- ==================== FOV КРУГ ====================
@@ -540,8 +518,8 @@ Stroke(floatBtn, Color3.fromRGB(0, 200, 255), 2)
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 270, 0, 260)
-mainFrame.Position = UDim2.new(0.5, -135, 0.5, -130)
+mainFrame.Size = UDim2.new(0, 270, 0, 290)
+mainFrame.Position = UDim2.new(0.5, -135, 0.5, -145)
 mainFrame.BackgroundColor3 = Color3.fromRGB(5, 20, 40)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -668,9 +646,20 @@ fovPlus.MouseButton1Click:Connect(function()
     updateFOVCircle()
 end)
 
+local hookLabel = Instance.new("TextLabel")
+hookLabel.Size = UDim2.new(1, -16, 0, 18)
+hookLabel.Position = UDim2.new(0, 8, 0, 202)
+hookLabel.BackgroundTransparency = 1
+hookLabel.Text = "Hook: " .. (hookOk and "OK" or "ERR (executor)")
+hookLabel.TextColor3 = hookOk and Color3.fromRGB(120, 255, 160) or Color3.fromRGB(255, 120, 120)
+hookLabel.Font = Enum.Font.Gotham
+hookLabel.TextSize = 10
+hookLabel.TextXAlignment = Enum.TextXAlignment.Left
+hookLabel.Parent = mainFrame
+
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 0, 36)
-statusLabel.Position = UDim2.new(0, 8, 0, 204)
+statusLabel.Size = UDim2.new(1, -16, 0, 48)
+statusLabel.Position = UDim2.new(0, 8, 0, 222)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "Роль: ? | Цель: ?"
 statusLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
@@ -696,4 +685,4 @@ task.spawn(function()
     end
 end)
 
-print("Murder Mystery Cheat v2 loaded.")
+print("Murder Mystery Cheat v3 loaded. Hook: " .. tostring(hookOk))
