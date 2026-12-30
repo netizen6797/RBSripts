@@ -1,6 +1,6 @@
--- Murder Mystery Cheat v1
--- ESP ролей (Убийца=красный, Шериф=синий, Мирный=зелёный)
--- Silent Aim с белым FOV кругом, умное наведение по роли, проверка стен
+-- Murder Mystery Cheat v2
+-- ESP ролей + Silent Aim с белым FOV кругом + умное наведение + проверка стен
+-- Исправлено: origin выстрела больше не подменяется, поэтому пистолет стреляет
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -44,6 +44,21 @@ local function normalizeRole(s)
     return nil
 end
 
+local function toolIsGun(name)
+    local l = tostring(name or ""):lower()
+    return l:find("gun", 1, true) or l:find("revolver", 1, true)
+        or l:find("pistol", 1, true) or l:find("colt", 1, true)
+        or l:find("magnum", 1, true) or l:find("sheriff", 1, true)
+        or l:find("deagle", 1, true) or l:find("firearm", 1, true)
+end
+
+local function toolIsKnife(name)
+    local l = tostring(name or ""):lower()
+    return l:find("knife", 1, true) or l:find("dagger", 1, true)
+        or l:find("blade", 1, true) or l:find("murder", 1, true)
+        or l:find("killer", 1, true)
+end
+
 local function GetRole(player)
     if not player then return "Unknown" end
     local ok, attrs = pcall(function() return player:GetAttributes() end)
@@ -70,9 +85,8 @@ local function GetRole(player)
         end
         for _, tool in ipairs(char:GetChildren()) do
             if tool:IsA("Tool") then
-                local n = tool.Name:lower()
-                if n:find("knife", 1, true) then return "Murderer" end
-                if n:find("revolver", 1, true) or n:find("gun", 1, true) then return "Sheriff" end
+                if toolIsKnife(tool.Name) then return "Murderer" end
+                if toolIsGun(tool.Name) then return "Sheriff" end
             end
         end
     end
@@ -80,9 +94,8 @@ local function GetRole(player)
     if bp then
         for _, tool in ipairs(bp:GetChildren()) do
             if tool:IsA("Tool") then
-                local n = tool.Name:lower()
-                if n:find("knife", 1, true) then return "Murderer" end
-                if n:find("revolver", 1, true) or n:find("gun", 1, true) then return "Sheriff" end
+                if toolIsKnife(tool.Name) then return "Murderer" end
+                if toolIsGun(tool.Name) then return "Sheriff" end
             end
         end
     end
@@ -166,7 +179,7 @@ local function GetTarget()
                                     local dir = pos - origin
                                     if dir.Magnitude > 0.5 then
                                         local dot = dir.Unit:Dot(camera.CFrame.LookVector)
-                                        if dot > 0.1 then
+                                        if dot > 0.05 then
                                             local visible = true
                                             if State.WallCheck then
                                                 visible = IsVisible(origin, pos, char)
@@ -191,12 +204,42 @@ end
 _G.MM.GetTarget = GetTarget
 
 -- ==================== SILENT AIM ARGS ====================
+local function getAimOrigin()
+    local char = LocalPlayer.Character
+    if char then
+        local head = char:FindFirstChild("Head")
+        if head then return head.Position end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then return root.Position end
+    end
+    local cam = Workspace.CurrentCamera
+    if cam then return cam.CFrame.Position end
+    return Vector3.new(0, 0, 0)
+end
+
+local function isOriginLike(v, localOrigin)
+    return (v - localOrigin).Magnitude < 30
+end
+
+local function redirectVector(v, targetPos, localOrigin, isFirstOriginCandidate)
+    -- Если это похоже на origin (позиция ствола/игрока), не трогаем
+    if isFirstOriginCandidate and isOriginLike(v, localOrigin) then
+        return v, false
+    end
+    -- Если вектор короткий (unit-направление)
+    if v.Magnitude <= 5 then
+        return (targetPos - localOrigin).Unit, true
+    end
+    -- Если это точка попадания / направление на цель
+    return targetPos, true
+end
+
 function _G.MM.ProcessArgs(self, method, args)
     local name = ""
     pcall(function() name = self.Name or "" end)
     if name == "" then pcall(function() name = self:GetFullName() end) end
     local nl = tostring(name):lower()
-    local keywords = {"shoot","fire","gun","revolver","bullet","projectile","attack","hit","knife","slash","stab","throw","shot","damage","weapon"}
+    local keywords = {"shoot","fire","gun","pistol","revolver","bullet","projectile","attack","hit","knife","slash","stab","throw","shot","damage","weapon"}
     local ok = false
     for _, kw in ipairs(keywords) do
         if nl:find(kw, 1, true) then ok = true; break end
@@ -207,53 +250,99 @@ function _G.MM.ProcessArgs(self, method, args)
     if not target then return nil end
     local camera = Workspace.CurrentCamera
     if not camera then return nil end
-    local origin = camera.CFrame.Position
     local targetPos = target.pos
+    local localOrigin = getAimOrigin()
 
     local newArgs = {}
-    local replaced = false
+    local replacedAny = false
+
+    -- Собираем индексы Vector3 / CFrame на верхнем уровне
+    local vecIdx = {}
     for i = 1, (args.n or #args) do
         local v = args[i]
-        if not replaced then
-            if typeof(v) == "Vector3" then
-                if v.Magnitude > 50 then
-                    newArgs[i] = targetPos
+        if typeof(v) == "Vector3" or typeof(v) == "CFrame" then
+            vecIdx[#vecIdx + 1] = i
+        end
+    end
+
+    for i = 1, (args.n or #args) do
+        local v = args[i]
+        if typeof(v) == "Vector3" then
+            if #vecIdx == 1 then
+                -- Один вектор: это направление или hitPos
+                local originGuess = localOrigin
+                if v.Magnitude <= 5 then
+                    newArgs[i] = (targetPos - originGuess).Unit
                 else
-                    newArgs[i] = (targetPos - origin)
+                    newArgs[i] = targetPos
                 end
-                replaced = true
-            elseif typeof(v) == "CFrame" then
-                newArgs[i] = CFrame.lookAt(origin, targetPos)
-                replaced = true
-            elseif type(v) == "table" then
-                local nt = {}
-                local tr = false
-                for k, tv in pairs(v) do
-                    if not tr then
-                        if typeof(tv) == "Vector3" then
-                            if tv.Magnitude > 50 then nt[k] = targetPos else nt[k] = (targetPos - origin) end
-                            tr = true
-                            replaced = true
-                        elseif typeof(tv) == "CFrame" then
-                            nt[k] = CFrame.lookAt(origin, targetPos)
-                            tr = true
-                            replaced = true
-                        else
-                            nt[k] = tv
-                        end
+                replacedAny = true
+            elseif #vecIdx >= 2 then
+                if i == vecIdx[1] then
+                    -- Первый вектор: если это origin — оставляем, иначе заменяем
+                    if isOriginLike(v, localOrigin) then
+                        newArgs[i] = v
                     else
-                        nt[k] = tv
+                        local nv, rep = redirectVector(v, targetPos, localOrigin, false)
+                        newArgs[i] = nv
+                        if rep then replacedAny = true end
                     end
+                elseif i == vecIdx[2] then
+                    -- Второй вектор: направление или точка попадания
+                    local firstV = args[vecIdx[1]]
+                    local originForCalc = firstV
+                    if isOriginLike(v, localOrigin) and not isOriginLike(firstV, localOrigin) then
+                        -- Перепутан порядок: второй — origin, тогда меняем первый
+                        originForCalc = v
+                        if firstV.Magnitude <= 5 then
+                            newArgs[i] = v
+                            newArgs[vecIdx[1]] = (targetPos - v).Unit
+                        else
+                            newArgs[i] = v
+                            newArgs[vecIdx[1]] = targetPos
+                        end
+                        replacedAny = true
+                    else
+                        if v.Magnitude <= 5 then
+                            newArgs[i] = (targetPos - originForCalc).Unit
+                        else
+                            newArgs[i] = targetPos
+                        end
+                        replacedAny = true
+                    end
+                else
+                    newArgs[i] = v
                 end
-                newArgs[i] = nt
-            else
-                newArgs[i] = v
             end
+        elseif typeof(v) == "CFrame" then
+            newArgs[i] = CFrame.lookAt(v.Position, targetPos)
+            replacedAny = true
+        elseif type(v) == "table" then
+            local nt = {}
+            local modified = false
+            for k, tv in pairs(v) do
+                if typeof(tv) == "Vector3" then
+                    if tv.Magnitude <= 5 then
+                        nt[k] = (targetPos - localOrigin).Unit
+                    else
+                        nt[k] = targetPos
+                    end
+                    modified = true
+                elseif typeof(tv) == "CFrame" then
+                    nt[k] = CFrame.lookAt(tv.Position, targetPos)
+                    modified = true
+                else
+                    nt[k] = tv
+                end
+            end
+            newArgs[i] = nt
+            if modified then replacedAny = true end
         else
             newArgs[i] = v
         end
     end
-    if not replaced then return nil end
+
+    if not replacedAny then return nil end
     newArgs.n = args.n or #newArgs
     return newArgs
 end
@@ -272,11 +361,12 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" 
                 end)
                 if okType and isRemote then
                     local args = pack(...)
-                    local newArgs = mm.ProcessArgs(self, method, args)
-                    if newArgs then
+                    local okProc, newArgs = pcall(mm.ProcessArgs, self, method, args)
+                    if okProc and newArgs then
+                        local okCall, r1, r2, r3, r4, r5, r6, r7, r8
                         if method == "InvokeServer" then
-                            local results = pack(oldNamecall(self, unpack(newArgs, 1, newArgs.n)))
-                            return unpack(results, 1, results.n)
+                            r1, r2, r3, r4, r5, r6, r7, r8 = oldNamecall(self, unpack(newArgs, 1, newArgs.n))
+                            return r1, r2, r3, r4, r5, r6, r7, r8
                         else
                             return oldNamecall(self, unpack(newArgs, 1, newArgs.n))
                         end
@@ -606,4 +696,4 @@ task.spawn(function()
     end
 end)
 
-print("Murder Mystery Cheat v1 loaded.")
+print("Murder Mystery Cheat v2 loaded.")
